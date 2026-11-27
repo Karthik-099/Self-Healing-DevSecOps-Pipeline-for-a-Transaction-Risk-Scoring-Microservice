@@ -1,0 +1,9 @@
+# Accepted IaC findings. Each one is a deliberate trade-off; revisit if the reason stops being true.
+
+# EKS API is public so an off-AWS Jenkins can deploy. It is restricted to var.admin_cidrs
+# (AWS-0041 is fixed). Drop this once Jenkins runs inside the VPC.
+AWS-0040
+
+# Nodes need outbound internet to pull images and ship logs to Splunk Cloud. Narrow with a
+# NAT + egress firewall if your Splunk is private.
+AWS-0104

@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PaySentinel: bad releases that undo themselves</title>
+<meta name="description" content="A transaction risk-scoring service on AWS EKS whose pipeline blocks insecure code and rolls back unhealthy releases on its own, driven by Splunk.">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0d1117; --surface: #161b22; --surface-2: #1c2330; --border: #30363d;
+    --text: #e6edf3; --muted: #9aa4af; --accent: #58a6ff;
+    --green: #3fb950; --yellow: #d29922; --red: #f85149; --purple: #bc8cff;
+    --radius: 10px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+  body { background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--accent); }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  nav { position: sticky; top: 0; z-index: 10; background: rgba(13,17,23,.92); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border); }
+  nav .wrap { display: flex; align-items: center; gap: 24px; height: 56px; }
+  nav .logo { font-weight: 800; color: var(--accent); text-decoration: none; letter-spacing: -.3px; }
+  nav .links { display: flex; gap: 18px; margin-left: auto; font-size: 14px; }
+  nav .links a { color: var(--muted); text-decoration: none; }
+  nav .links a:hover { color: var(--text); }
+  @media (max-width: 720px) { nav .links a:not(.gh) { display: none; } }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  section { padding: 72px 0; border-bottom: 1px solid var(--border); }
+  h1 { font-size: clamp(34px, 5vw, 54px); line-height: 1.1; letter-spacing: -1.2px; }
+  h2 { font-size: 28px; letter-spacing: -.5px; margin-bottom: 8px; }
+  h3 { font-size: 16px; margin-bottom: 6px; }
+  .lede { color: var(--muted); max-width: 680px; margin-bottom: 32px; }
+  .eyebrow { font: 600 12px var(--mono); color: var(--accent); text-transform: uppercase; letter-spacing: 1.2px; margin-bottom: 12px; }
+
+  .hero { padding: 96px 0 72px; }
+  .hero p { font-size: 19px; color: var(--muted); max-width: 640px; margin: 20px 0 32px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 8px; padding: 10px 18px;
+    font: 600 14px system-ui, sans-serif; border: 1px solid var(--border); background: var(--surface);
+    color: var(--text); cursor: pointer; text-decoration: none; }
+  .btn:hover:not(:disabled) { border-color: var(--muted); }
+  .btn.primary { background: var(--accent); color: #0d1117; border-color: var(--accent); }
+  .btn.danger { border-color: rgba(248,81,73,.5); color: var(--red); }
+  .btn.warn { border-color: rgba(210,153,34,.5); color: var(--yellow); }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 56px; }
+  .fact { border-left: 2px solid var(--accent); padding-left: 14px; }
+  .fact b { display: block; font-size: 26px; }
+  .fact span { color: var(--muted); font-size: 14px; }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid-2 > *, .grid-3 > * { min-width: 0; }
+  @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+  .card p, .card li { color: var(--muted); font-size: 14px; }
+  .card ul { padding-left: 18px; }
+
+  /* architecture */
+  .arch { overflow-x: auto; }
+  .arch svg { min-width: 860px; width: 100%; height: auto; display: block; }
+  .arch text { font-family: system-ui, sans-serif; }
+
+  /* simulator */
+  .sim-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 18px; }
+  .pill { font: 600 12px var(--mono); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); }
+  .pill.ok { color: var(--green); border-color: rgba(63,185,80,.4); }
+  .pill.bad { color: var(--red); border-color: rgba(248,81,73,.4); }
+  .pill.busy { color: var(--yellow); border-color: rgba(210,153,34,.4); }
+  .toggle { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--muted); margin-left: auto; cursor: pointer; }
+  .chart { width: 100%; height: 200px; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+  .log { font: 13px/1.7 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px 14px; height: 264px; overflow-y: auto; }
+  .log div { white-space: pre-wrap; }
+  .log .t { color: var(--muted); }
+  .log .src { font-weight: 700; }
+  .src.jenkins { color: var(--purple); } .src.splunk { color: var(--green); } .src.k8s { color: var(--accent); }
+  .src.handler { color: var(--yellow); } .src.you { color: var(--text); }
+  .log .bad { color: var(--red); } .log .good { color: var(--green); }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 18px; height: 2px; vertical-align: middle; margin-right: 6px; }
+
+  /* forms */
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 9px 12px; font: 14px system-ui, sans-serif; }
+  input:focus, select:focus { border-color: var(--accent); outline: none; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .row.one { grid-template-columns: 1fr; }
+  .score-out { margin-top: 18px; padding: 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); display: none; }
+  .score-num { font-size: 44px; font-weight: 800; line-height: 1; }
+  .reasons { margin-top: 10px; padding-left: 18px; color: var(--muted); font-size: 14px; }
+  .mode { font: 12px var(--mono); color: var(--muted); margin-top: 10px; }
+
+  pre.code { font: 13px/1.6 var(--mono); background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 16px; overflow-x: auto; white-space: pre; color: #c9d1d9; max-height: 520px; }
+  .code .c { color: var(--muted); }
+  .note { font-size: 13px; color: var(--muted); border-left: 2px solid var(--yellow); padding: 6px 12px; margin-top: 14px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  td code, p code, li code { font: 13px var(--mono); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+  footer { padding: 40px 0; color: var(--muted); font-size: 14px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+
+<nav aria-label="Main">
+  <div class="wrap">
+    <a class="logo" href="#top">PaySentinel</a>
+    <div class="links">
+      <a href="#how">How it heals</a>
+      <a href="#simulator">Incident simulator</a>
+      <a href="#score">Try the scorer</a>
+      <a href="#connect">Connect your stack</a>
+      <a href="#gates">Security gates</a>
+      <a class="gh" id="repoLink" href="https://github.com/Karthik-099/Self-Healing-DevSecOps-Pipeline-for-a-Transaction-Risk-Scoring-Microservice">GitHub ↗</a>
+    </div>
+  </div>
+</nav>
+
+<main id="top">
+<section class="hero">
+  <div class="wrap">
+    <div class="eyebrow">DevSecOps · AWS EKS · Splunk</div>
+    <h1>Bad releases that<br>undo themselves.</h1>
+    <p>PaySentinel scores card transactions for fraud risk. The interesting part is the pipeline around it.
+       Every commit has to clear six security gates. Once a release is live, Splunk watches it, and if it
+       starts failing, a rollback handler puts the last good version back. It checks five things before it does.</p>
+    <div class="cta">
+      <a class="btn primary" href="#simulator">Break a release ▸</a>
+      <a class="btn" href="#connect">Wire up your own AWS + Splunk</a>
+    </div>
+    <div class="facts">
+      <div class="fact"><b>2 layers</b><span>of self-healing: one at deploy time, one at runtime</span></div>
+      <div class="fact"><b>6 gates</b><span>secrets, tests, SAST, deps, IaC and image CVEs, run on every commit</span></div>
+      <div class="fact"><b>5 guardrails</b><span>checked before anything is allowed to roll back</span></div>
+      <div class="fact"><b>0 credentials</b><span>in this page. It never talks to AWS or Splunk directly</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <div class="eyebrow">Architecture</div>
+    <h2>How a release heals itself</h2>
+    <p class="lede">Health checks catch a release that never starts. They miss one that starts fine and then fails
+      one transaction in ten. PaySentinel handles both cases, in two separate places.</p>
+
+    <div class="card arch">
+      <svg viewBox="0 0 1000 380" role="img" aria-labelledby="archTitle archDesc">
+        <title id="archTitle">PaySentinel architecture</title>
+        <desc id="archDesc">A commit goes through security gates in Jenkins and GitHub Actions, then a rolling deploy to AWS EKS.
+          Fluent Bit ships logs to Splunk. A Splunk alert calls the rollback handler, which restores the previous ReplicaSet.
+          If the rollout itself fails, Jenkins undoes it directly.</desc>
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker>
+          <marker id="arrR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#f85149"/></marker>
+        </defs>
+        <g font-size="13" fill="#e6edf3">
+          <!-- row 1 -->
+          <rect x="10" y="40" width="130" height="70" rx="8" fill="#1c2330" stroke="#30363d"/>
+          <text x="75" y="70" text-anchor="middle" font-weight="700">git push</text>
+          <text x="75" y="90" text-anchor="middle" fill="#9aa4af" font-size="11">any branch</text>
+
+          <rect x="180" y="20" width="270" height="110" rx="8" fill="#1c2330" stroke="#bc8cff"/>
+          <text x="315" y="44" text-anchor="middle" font-weight="700" fill="#bc8cff">Security gates</text>
+          <text x="200" y="68" font-size="11" fill="#9aa4af">gitleaks · pytest · bandit</text>
+          <text x="200" y="86" font-size="11" fill="#9aa4af">pip-audit · trivy config (IaC)</text>
+          <text x="200" y="104" font-size="11" fill="#9aa4af">SonarQube gate · trivy image</text>
+          <text x="200" y="122" font-size="10" fill="#9aa4af">Jenkins + GitHub Actions</text>
+
+          <rect x="490" y="40" width="150" height="70" rx="8" fill="#1c2330" stroke="#30363d"/>
+          <text x="565" y="70" text-anchor="middle" font-weight="700">Docker Hub</text>
+          <text x="565" y="90" text-anchor="middle" fill="#9aa4af" font-size="11">tag = git SHA</text>
+
+          <rect x="680" y="20" width="310" height="110" rx="8" fill="#1c2330" stroke="#58a6ff"/>
+          <text x="835" y="44" text-anchor="middle" font-weight="700" fill="#58a6ff">AWS EKS · rolling deploy</text>
+          <text x="700" y="68" font-size="11" fill="#9aa4af">FastAPI pods · HPA 2–8 · PDB</text>
+          <text x="700" y="86" font-size="11" fill="#9aa4af">non-root · read-only FS · restricted PSA</text>
+          <text x="700" y="104" font-size="11" fill="#9aa4af">every log line carries its release version</text>
+
+          <line x1="140" y1="75" x2="178" y2="75" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="450" y1="75" x2="488" y2="75" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="640" y1="75" x2="678" y2="75" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <!-- layer 1 -->
+          <path d="M760,130 C760,175 560,175 520,150" fill="none" stroke="#f85149" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrR)"/>
+          <text x="560" y="190" font-size="11" fill="#f85149">Layer 1: rollout never gets healthy → Jenkins runs rollout undo</text>
+
+          <!-- row 2 -->
+          <rect x="680" y="250" width="310" height="100" rx="8" fill="#1c2330" stroke="#30363d"/>
+          <text x="835" y="280" text-anchor="middle" font-weight="700">Fluent Bit DaemonSet</text>
+          <text x="835" y="300" text-anchor="middle" fill="#9aa4af" font-size="11">tails pod logs, parses JSON,</text>
+          <text x="835" y="318" text-anchor="middle" fill="#9aa4af" font-size="11">ships to Splunk HEC over verified TLS</text>
+
+          <rect x="350" y="250" width="290" height="100" rx="8" fill="#1c2330" stroke="#3fb950"/>
+          <text x="495" y="280" text-anchor="middle" font-weight="700" fill="#3fb950">Splunk</text>
+          <text x="495" y="300" text-anchor="middle" fill="#9aa4af" font-size="11">error rate % + p95 latency per version</text>
+          <text x="495" y="318" text-anchor="middle" fill="#9aa4af" font-size="11">alert: paysentinel_release_unhealthy</text>
+
+          <rect x="10" y="250" width="300" height="100" rx="8" fill="#1c2330" stroke="#d29922"/>
+          <text x="160" y="280" text-anchor="middle" font-weight="700" fill="#d29922">Rollback handler</text>
+          <text x="160" y="300" text-anchor="middle" fill="#9aa4af" font-size="11">token auth · window · version match</text>
+          <text x="160" y="318" text-anchor="middle" fill="#9aa4af" font-size="11">cooldown · history · audit log</text>
+
+          <line x1="835" y1="130" x2="835" y2="248" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <text x="845" y="215" font-size="11" fill="#9aa4af">stdout</text>
+          <line x1="680" y1="300" x2="642" y2="300" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="350" y1="300" x2="312" y2="300" stroke="#8b949e" stroke-width="1.5" marker-end="url(#arr)"/>
+          <text x="318" y="290" font-size="11" fill="#9aa4af">webhook</text>
+
+          <!-- layer 2 -->
+          <path d="M160,250 C160,190 600,215 700,132" fill="none" stroke="#f85149" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrR)"/>
+          <text x="40" y="225" font-size="11" fill="#f85149">Layer 2: release goes bad once live → restore previous ReplicaSet</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="grid-3" style="margin-top:20px">
+      <div class="card">
+        <h3>Layer 1 · deploy time</h3>
+        <p>Jenkins waits on <code>rollout status</code> with a 120s progress deadline. If the new pods never pass
+           readiness, it runs <code>rollout undo</code> and fails the build. Users never see the bad release.</p>
+      </div>
+      <div class="card">
+        <h3>Layer 2 · runtime</h3>
+        <p>The app stamps <code>version</code> on every log line. Splunk compares each release's error rate and p95 latency.
+           When one goes over the line, the webhook tells the handler <em>which</em> version is bad.</p>
+      </div>
+      <div class="card">
+        <h3>Why the guardrails matter</h3>
+        <p>An auto-rollback that fires at the wrong moment is its own outage. The handler only acts on a release less
+           than 30 minutes old, only if the bad version is the one live, and never twice inside 15 minutes.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="simulator">
+  <div class="wrap">
+    <div class="eyebrow">Incident simulator</div>
+    <h2>Ship something broken and watch it recover</h2>
+    <p class="lede">This runs entirely in your browser. It uses the same decision rules as
+      <code>remediation/rollback_handler.py</code>, with time sped up so a 5-minute Splunk window passes in a few seconds.</p>
+
+    <div class="card">
+      <div class="sim-head">
+        <button class="btn" id="shipGood">Ship a good release</button>
+        <button class="btn danger" id="shipBad">Ship a release that fails at runtime</button>
+        <button class="btn warn" id="shipCrash">Ship a release that won't start</button>
+        <label class="toggle"><input type="checkbox" id="dryRun" style="width:auto"> DRY_RUN (handler only logs)</label>
+      </div>
+      <div class="sim-head" style="margin-bottom:12px">
+        <span class="pill" id="livePill">live: —</span>
+        <span class="pill ok" id="healthPill">healthy</span>
+        <span class="pill" id="revPill">revision —</span>
+        <button class="btn" id="manualUndo" hidden>Roll back manually</button>
+      </div>
+      <div class="grid-2">
+        <div>
+          <svg class="chart" id="chart" viewBox="0 0 500 200" preserveAspectRatio="none" role="img" aria-label="Error rate over time">
+            <line x1="0" x2="500" y1="133.3" y2="133.3" stroke="#d29922" stroke-dasharray="4 4" stroke-width="1"/>
+            <polyline id="errLine" fill="none" stroke="#f85149" stroke-width="2"/>
+            <polyline id="latLine" fill="none" stroke="#58a6ff" stroke-width="1.5" opacity=".7"/>
+          </svg>
+          <div class="legend">
+            <span><i style="background:#f85149"></i>error rate (0–15%)</span>
+            <span><i style="background:#58a6ff"></i>p95 latency (0–1500 ms)</span>
+            <span><i style="background:#d29922"></i>alert threshold: 5% errors / 500 ms</span>
+          </div>
+          <p class="sr-only" id="chartSummary" aria-live="polite"></p>
+        </div>
+        <div class="log" id="log" role="log" aria-live="polite" aria-label="Pipeline and remediation events"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="score">
+  <div class="wrap">
+    <div class="eyebrow">The service itself</div>
+    <h2>Score a transaction</h2>
+    <p class="lede">The rules are deliberately simple and readable, so every score comes with its reasons. By default
+      this uses an in-page copy of <code>risk_model.py</code>. Connect a running instance below and it calls the real API instead.</p>
+    <div class="grid-2">
+      <form class="card" id="scoreForm">
+        <div class="row">
+          <div><label for="amount">Amount (USD)</label><input id="amount" type="number" step="0.01" value="9000" required></div>
+          <div><label for="category">Merchant category</label>
+            <select id="category">
+              <option>grocery</option><option>electronics</option><option>travel</option><option>entertainment</option>
+              <option>restaurant</option><option>fuel</option><option>healthcare</option><option>other</option>
+            </select></div>
+        </div>
+        <div class="row">
+          <div><label for="country">Country (ISO-2)</label><input id="country" value="NG" maxlength="2" pattern="[A-Za-z]{2}" required></div>
+          <div><label for="age">Account age (days)</label><input id="age" type="number" min="0" value="12" required></div>
+        </div>
+        <div class="row one"><div><label for="acct">Account ID (velocity is tracked per account)</label><input id="acct" value="acct-demo"></div></div>
+        <button class="btn primary" type="submit" style="width:100%;justify-content:center">Score it</button>
+        <p class="mode" id="scoreMode"></p>
+        <div class="score-out" id="scoreOut" aria-live="polite">
+          <div class="score-num" id="scoreNum"></div>
+          <div id="scoreVerdict" style="margin-top:4px;font-weight:700"></div>
+          <ul class="reasons" id="scoreReasons"></ul>
+        </div>
+      </form>
+      <div class="card">
+        <h3>Rules</h3>
+        <table>
+          <thead><tr><th>Signal</th><th>Points</th></tr></thead>
+          <tbody>
+            <tr><td>Amount above the category's usual ceiling (grocery $500 … travel $10k)</td><td>+25</td></tr>
+            <tr><td>Zero or negative amount</td><td>+20</td></tr>
+            <tr><td>High-risk origin country</td><td>+30</td></tr>
+            <tr><td>Account under 30 days old / under 90 days</td><td>+20 / +10</td></tr>
+            <tr><td>More than 5 transactions from one account in 5 minutes</td><td>+30</td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:12px">Capped at 100. <b style="color:var(--text)">60 or more is flagged.</b>
+          Submit the same account six times quickly to trip the velocity rule.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="connect">
+  <div class="wrap">
+    <div class="eyebrow">Bring your own cloud</div>
+    <h2>Connect your stack</h2>
+    <p class="lede">This page is static, so it's safe to host on GitHub Pages. It only talks to the PaySentinel API you point it at.
+      AWS and Splunk are wired server-side by Terraform, Fluent Bit and the rollback handler. Fill in your details
+      and it writes the exact commands for you. Nothing you type here leaves the browser.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>1 · Point at a running API</h3>
+        <p style="margin-bottom:12px">Use <code>http://localhost:8000</code> for a local run (browsers allow localhost from an https page),
+          or your EKS endpoint behind HTTPS.</p>
+        <div class="row one"><div><label for="apiUrl">PaySentinel API base URL</label>
+          <input id="apiUrl" placeholder="http://localhost:8000" inputmode="url"></div></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn primary" id="connectBtn" type="button">Test &amp; connect</button>
+          <button class="btn" id="disconnectBtn" type="button">Use in-page demo</button>
+        </div>
+        <p class="mode" id="connStatus" aria-live="polite">Not connected: using the in-page scorer.</p>
+        <div class="note">An https page can't call a plain-http API (except localhost). On EKS, put the Service behind an
+          ALB with an ACM certificate. Then set <code>ALLOWED_ORIGINS</code> in <code>k8s/deployment.yaml</code> to this page's origin.</div>
+
+        <h3 style="margin-top:28px">2 · Your environment</h3>
+        <div class="row">
+          <div><label for="cfgRegion">AWS region</label><input id="cfgRegion" value="us-east-1"></div>
+          <div><label for="cfgCluster">EKS cluster name</label><input id="cfgCluster" value="paysentinel"></div>
+        </div>
+        <div class="row">
+          <div><label for="cfgDocker">Docker Hub user</label><input id="cfgDocker" placeholder="your-dockerhub-user"></div>
+          <div><label for="cfgBucket">Terraform state bucket</label><input id="cfgBucket" value="paysentinel-tfstate"></div>
+        </div>
+        <div class="row">
+          <div><label for="cfgHec">Splunk HEC host</label><input id="cfgHec" placeholder="http-inputs-acme.splunkcloud.com"></div>
+          <div><label for="cfgHandler">Rollback handler public host</label><input id="cfgHandler" placeholder="heal.example.com"></div>
+        </div>
+        <div class="row one"><div><label for="cfgOrigin">This page's origin (for CORS)</label><input id="cfgOrigin"></div></div>
+        <p class="mode">Tokens are never asked for here. The commands create them or leave a placeholder for you to fill in.</p>
+      </div>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <h3 style="margin:0">Your setup runbook</h3>
+          <button class="btn" id="copyBtn" type="button">Copy</button>
+        </div>
+        <pre class="code" id="runbook" tabindex="0" aria-label="Generated setup commands"></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="gates">
+  <div class="wrap">
+    <div class="eyebrow">Shift-left</div>
+    <h2>Security gates on every commit</h2>
+    <p class="lede">The same gates run in Jenkins, which deploys, and in GitHub Actions, which only reports.
+      Any one of them failing stops the release.</p>
+    <div class="card">
+      <table>
+        <thead><tr><th>Gate</th><th>Tool</th><th>Blocks when</th></tr></thead>
+        <tbody>
+          <tr><td>Secrets</td><td><code>gitleaks</code></td><td>A credential appears anywhere in git history</td></tr>
+          <tr><td>Correctness</td><td><code>pytest</code></td><td>Any scoring, API or rollback-decision test fails</td></tr>
+          <tr><td>SAST</td><td><code>bandit</code> + SonarQube</td><td>Medium+ Python security issue, or quality gate red</td></tr>
+          <tr><td>Dependencies</td><td><code>pip-audit</code></td><td>A pinned package has a known CVE</td></tr>
+          <tr><td>Infrastructure as code</td><td><code>trivy config</code></td><td>HIGH/CRITICAL misconfig in Terraform or Kubernetes YAML</td></tr>
+          <tr><td>Container image</td><td><code>trivy image</code></td><td>HIGH/CRITICAL CVE with a fix available</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid-3" style="margin-top:20px">
+      <div class="card"><h3>Runtime hardening</h3><ul>
+        <li>uid 1000, read-only root FS, all capabilities dropped</li>
+        <li>Namespace enforces the <code>restricted</code> Pod Security level</li>
+        <li>No service-account token mounted into app pods</li></ul></div>
+      <div class="card"><h3>Least privilege</h3><ul>
+        <li>The rollback handler can <code>get</code>/<code>patch</code> one deployment and list ReplicaSets. Nothing else.</li>
+        <li>Webhook needs a shared token, compared in constant time</li>
+        <li>Request body capped at 64 KB</li></ul></div>
+      <div class="card"><h3>Observable remediation</h3><ul>
+        <li>Every decision, including "do nothing", is a JSON event in Splunk</li>
+        <li>Optional Slack message on each real rollback</li>
+        <li><code>DRY_RUN=true</code> by default, so you can earn trust before it acts</li></ul></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">PaySentinel · a self-healing DevSecOps pipeline for a transaction risk-scoring microservice.
+    The demo data on this page is simulated.</div>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+// ---------- Risk model: a copy of paysentinel/app/risk_model.py ----------
+const HIGH_RISK = new Set(["NG","RU","KP","IR","BY","MM","SY","YE","SO","LY"]);
+const THRESHOLDS = {grocery:500, electronics:5000, travel:10000, entertainment:1000, restaurant:300, fuel:200, healthcare:3000, other:2000};
+const velocity = new Map();
+
+function scoreLocally(tx) {
+  let score = 0; const reasons = [];
+  const cat = tx.merchant_category.toLowerCase().trim();
+  const limit = THRESHOLDS[cat] ?? THRESHOLDS.other;
+  if (tx.amount > limit) { score += 25; reasons.push(`amount ${tx.amount} exceeds typical ${cat} threshold of ${limit}`); }
+  if (tx.amount <= 0) { score += 20; reasons.push("non-positive transaction amount"); }
+  const c = tx.country.toUpperCase();
+  if (HIGH_RISK.has(c)) { score += 30; reasons.push(`transaction originates from high-risk country: ${c}`); }
+  if (tx.account_age_days < 30) { score += 20; reasons.push(`new account: ${tx.account_age_days} days old`); }
+  else if (tx.account_age_days < 90) { score += 10; reasons.push(`relatively new account: ${tx.account_age_days} days old`); }
+  const now = Date.now() / 1000;
+  const win = (velocity.get(tx.account_id) || []).filter((t) => now - t <= 300);
+  win.push(now); velocity.set(tx.account_id, win);
+  if (win.length > 5) { score += 30; reasons.push(`high transaction velocity: ${win.length} transactions in 5 minutes`); }
+  const risk = Math.min(score, 100);
+  return {risk_score: risk, flagged: risk >= 60, reasons, version: "in-page demo"};
+}
+
+// ---------- Connection to a real API ----------
+let apiBase = localStorage.getItem("paysentinel.api") || "";
+
+function normaliseUrl(raw) {
+  const u = new URL(raw.trim());
+  if (!/^https?:$/.test(u.protocol)) throw new Error("use an http(s) URL");
+  return u.origin + u.pathname.replace(/\/+$/, "");
+}
+
+async function testConnection(base) {
+  const r = await fetch(`${base}/health`, {signal: AbortSignal.timeout(5000)});
+  if (!r.ok) throw new Error(`health returned ${r.status}`);
+  return r.json();
+}
+
+function setMode() {
+  $("scoreMode").textContent = apiBase ? `Scoring via ${apiBase}/score` : "Scoring with the in-page copy of the rules";
+}
+
+$("apiUrl").value = apiBase;
+$("connectBtn").addEventListener("click", async () => {
+  const status = $("connStatus");
+  try {
+    const base = normaliseUrl($("apiUrl").value || "http://localhost:8000");
+    status.textContent = "Checking…";
+    const h = await testConnection(base);
+    apiBase = base; localStorage.setItem("paysentinel.api", base);
+    status.textContent = `Connected: ${base} is ${h.status}, running version ${h.version ?? "unknown"}.`;
+    status.style.color = "var(--green)";
+  } catch (e) {
+    status.textContent = `Couldn't reach it (${e.message}). Check the URL, CORS (ALLOWED_ORIGINS) and that it's https if it isn't localhost.`;
+    status.style.color = "var(--red)";
+  }
+  setMode();
+});
+$("disconnectBtn").addEventListener("click", () => {
+  apiBase = ""; localStorage.removeItem("paysentinel.api");
+  $("connStatus").textContent = "Not connected: using the in-page scorer."; $("connStatus").style.color = "";
+  setMode();
+});
+
+$("scoreForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const tx = {
+    transaction_id: "web-" + Math.random().toString(36).slice(2, 10),
+    amount: parseFloat($("amount").value),
+    merchant_category: $("category").value,
+    country: $("country").value.trim(),
+    timestamp: new Date().toISOString(),
+    account_age_days: parseInt($("age").value, 10),
+    account_id: $("acct").value.trim() || "default",
+  };
+  let res;
+  try {
+    if (apiBase) {
+      const r = await fetch(`${apiBase}/score`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(tx)});
+      if (!r.ok) throw new Error(r.status === 500 ? "the API returned 500 (a fault-injected release, maybe?)" : `API returned ${r.status}`);
+      res = await r.json();
+    } else {
+      res = scoreLocally(tx);
+    }
+  } catch (e) {
+    $("scoreOut").style.display = "block";
+    $("scoreNum").textContent = "—"; $("scoreNum").style.color = "var(--muted)";
+    $("scoreVerdict").textContent = e.message; $("scoreReasons").replaceChildren();
+    return;
+  }
+  const colour = res.risk_score >= 60 ? "var(--red)" : res.risk_score >= 30 ? "var(--yellow)" : "var(--green)";
+  $("scoreOut").style.display = "block";
+  $("scoreNum").textContent = res.risk_score; $("scoreNum").style.color = colour;
+  $("scoreVerdict").textContent = `${res.flagged ? "FLAGGED" : "Allowed"} · scored by ${res.version}`;
+  $("scoreVerdict").style.color = colour;
+  $("scoreReasons").replaceChildren(...(res.reasons.length ? res.reasons : ["no risk signals"]).map((t) => {
+    const li = document.createElement("li"); li.textContent = t; return li;
+  }));
+});
+setMode();
+
+// ---------- Setup runbook generator ----------
+const cfgIds = ["cfgRegion","cfgCluster","cfgDocker","cfgBucket","cfgHec","cfgHandler","cfgOrigin"];
+$("cfgOrigin").value = location.origin.startsWith("http") ? location.origin : "https://<you>.github.io";
+const shellSafe = (v, fallback) => (v.trim() || fallback).replace(/[^A-Za-z0-9._:\/<>@-]/g, "");
+
+function renderRunbook() {
+  const v = Object.fromEntries(cfgIds.map((id) => [id, $(id).value]));
+  const region = shellSafe(v.cfgRegion, "us-east-1"), cluster = shellSafe(v.cfgCluster, "paysentinel");
+  const dh = shellSafe(v.cfgDocker, "<dockerhub-user>"), bucket = shellSafe(v.cfgBucket, "paysentinel-tfstate");
+  const hec = shellSafe(v.cfgHec, "<splunk-hec-host>"), handler = shellSafe(v.cfgHandler, "<rollback-handler-host>");
+  const origin = shellSafe(v.cfgOrigin, "https://<you>.github.io");
+  $("runbook").textContent =
+`# ── 1. AWS: VPC + EKS + ECR (one-time) ───────────────────────────
+aws s3 mb s3://${bucket} --region ${region}
+cd paysentinel/infra/terraform
+#   if you changed the bucket, edit backend "s3" in main.tf to match
+terraform init
+terraform apply -var="aws_region=${region}" -var="cluster_name=${cluster}" -var="dockerhub_username=${dh}" \\
+  -var='admin_cidrs=["'$(curl -s https://checkip.amazonaws.com)'/32"]'   # who may reach the EKS API
+aws eks update-kubeconfig --region ${region} --name ${cluster}
+cd -
+
+# ── 2. Splunk: index + HEC token ─────────────────────────────────
+#   In Splunk: create index "paysentinel", then a HEC token allowed to write to it.
+kubectl apply -f paysentinel/k8s/fluent-bit.yaml
+kubectl -n logging create secret generic splunk-hec \\
+  --from-literal=host=${hec} --from-literal=token=<YOUR_HEC_TOKEN>
+
+# ── 3. App: CORS for this page, then let Jenkins deploy ──────────
+#   In paysentinel/k8s/deployment.yaml set ALLOWED_ORIGINS to: ${origin}
+#   In paysentinel/Jenkinsfile set DOCKERHUB_REPO = "${dh}/paysentinel"
+#   Push to main. Jenkins runs the gates, then deploys with auto-undo.
+
+# ── 4. Rollback handler (self-healing layer 2) ───────────────────
+docker build -t ${dh}/paysentinel-remediation:1 paysentinel/remediation
+docker push ${dh}/paysentinel-remediation:1
+kubectl -n paysentinel create secret generic rollback-webhook \\
+  --from-literal=token=$(openssl rand -hex 24)
+sed "s|REMEDIATION_IMAGE_PLACEHOLDER|${dh}/paysentinel-remediation:1|" \\
+  paysentinel/k8s/remediation/rollback-handler.yaml | kubectl apply -f -
+#   Expose it to Splunk over TLS as https://${handler}
+#   (Ingress + cert + IP allow-list for Splunk's egress range)
+
+# ── 5. Splunk alert → handler ────────────────────────────────────
+TOKEN=$(kubectl -n paysentinel get secret rollback-webhook -o jsonpath='{.data.token}' | base64 -d)
+sed -e "s|ROLLBACK_HANDLER_HOST|${handler}|" -e "s|ROLLBACK_WEBHOOK_TOKEN|$TOKEN|" \\
+  paysentinel/splunk/savedsearches.conf > savedsearches.local.conf
+#   Upload as $SPLUNK_HOME/etc/apps/search/local/savedsearches.conf (or recreate it in the UI)
+
+# ── 6. Prove it heals (staging first!) ───────────────────────────
+#   Set FAULT_INJECTION_RATE=0.2 in deployment.yaml, push, watch the alert fire.
+#   Keep DRY_RUN=true until the audit log shows the right decisions, then flip it.
+kubectl -n paysentinel logs deploy/rollback-handler -f`;
+}
+cfgIds.forEach((id) => $(id).addEventListener("input", renderRunbook));
+renderRunbook();
+$("copyBtn").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("runbook").textContent); $("copyBtn").textContent = "Copied"; }
+  catch { $("copyBtn").textContent = "Select & copy manually"; }
+  setTimeout(() => ($("copyBtn").textContent = "Copy"), 1600);
+});
+
+// ---------- Incident simulator (same guardrails as rollback_handler.decide) ----------
+const TICK_MS = 450, POINTS = 80, WINDOW_TICKS = 6, COOLDOWN_TICKS = 25, RECENT_TICKS = 60;
+const sha = () => Math.random().toString(16).slice(2, 9);
+const sim = {
+  tick: 0, history: [{rev: 1, version: sha(), bornAt: -999, fault: 0}], liveRev: 1,
+  err: [], lat: [], badTicks: 0, lastRollbackAt: -999, busy: false, alerted: false,
+};
+const live = () => sim.history.find((h) => h.rev === sim.liveRev);
+const stamp = () => { const s = sim.tick * 10; return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+
+function say(src, text, cls = "") {
+  const row = document.createElement("div");
+  const t = document.createElement("span"); t.className = "t"; t.textContent = `[${stamp()}] `;
+  const s = document.createElement("span"); s.className = `src ${src}`; s.textContent = src.padEnd(8);
+  const m = document.createElement("span"); m.className = cls; m.textContent = text;
+  row.append(t, s, m); $("log").append(row); $("log").scrollTop = $("log").scrollHeight;
+}
+
+function setBusy(b) { sim.busy = b; ["shipGood","shipBad","shipCrash"].forEach((id) => ($(id).disabled = b)); }
+const wait = (ticks) => new Promise((r) => setTimeout(r, ticks * TICK_MS));
+
+function renderPills() {
+  const l = live();
+  $("livePill").textContent = `live: ${l.version}`;
+  $("revPill").textContent = `revision ${l.rev}`;
+  const unhealthy = l.fault > 0;
+  $("healthPill").textContent = unhealthy ? "degraded" : sim.busy ? "deploying" : "healthy";
+  $("healthPill").className = "pill " + (unhealthy ? "bad" : sim.busy ? "busy" : "ok");
+}
+
+function ship(kind) {
+  if (sim.busy) return;
+  setBusy(true);
+  const rel = {rev: sim.history.length + 1, version: sha(), bornAt: null, fault: kind === "bad" ? 0.11 : 0};
+  say("you", `git push → main  (${kind === "good" ? "a normal change" : kind === "bad" ? "a subtle bug in scoring" : "a missing env var"})`);
+  (async () => {
+    say("jenkins", "gitleaks ✓  pytest ✓  bandit ✓  pip-audit ✓  trivy config ✓  sonar ✓  trivy image ✓", "good");
+    await wait(3);
+    say("jenkins", `docker push paysentinel:${rel.version} · kubectl apply (revision ${rel.rev})`);
+    await wait(3);
+    if (kind === "crash") {
+      say("k8s", `new pods CrashLoopBackOff · readiness never passes · old pods keep serving`, "bad");
+      await wait(4);
+      say("jenkins", "rollout status: progress deadline exceeded", "bad");
+      say("jenkins", "LAYER 1 → kubectl rollout undo · build marked FAILED · users saw nothing", "good");
+      setBusy(false); renderPills(); return;
+    }
+    sim.history.push(rel); sim.liveRev = rel.rev; rel.bornAt = sim.tick; sim.alerted = false;
+    say("k8s", `rollout complete · ${rel.version} is live · health checks green`, "good");
+    if (kind === "bad") say("k8s", "…but /health says ok while 1 in 10 scoring calls throws", "bad");
+    setBusy(false); renderPills();
+  })();
+}
+
+async function remediate() {
+  const l = live();
+  say("splunk", `ALERT paysentinel_release_unhealthy · version=${l.version} error_rate>5% for 5 min`, "bad");
+  say("handler", "POST /webhook · token ✓");
+  await wait(2);
+  const prev = sim.history.filter((h) => h.rev < l.rev && h.fault === 0).pop();
+  const offerManual = () => { if (prev) { $("manualUndo").hidden = false; $("manualUndo").dataset.rev = prev.rev; } };
+  if (sim.tick - sim.lastRollbackAt < COOLDOWN_TICKS) { say("handler", "skip: cooldown active (already rolled back recently) → page a human", "bad"); offerManual(); return; }
+  say("handler", "cooldown ✓ · no auto-rollback in last 15 min");
+  if (!prev) { say("handler", "skip: no previous revision to restore", "bad"); return; }
+  say("handler", `history ✓ · revision ${prev.rev} (${prev.version}) available`);
+  if (sim.tick - l.bornAt > RECENT_TICKS) { say("handler", "skip: release is older than 30 min, so this isn't a bad deploy → page a human", "bad"); offerManual(); return; }
+  say("handler", "window ✓ · release is fresh");
+  say("handler", `version ✓ · alert names ${l.version}, which is what's live`);
+  await wait(1);
+  if ($("dryRun").checked) {
+    say("handler", `DRY_RUN: would restore revision ${prev.rev}. No change made.`, "bad");
+    offerManual(); return;
+  }
+  rollTo(prev, "LAYER 2 → patched deployment to previous ReplicaSet template");
+}
+
+function rollTo(prev, msg) {
+  sim.liveRev = prev.rev; sim.lastRollbackAt = sim.tick; sim.badTicks = 0;
+  say("handler", `${msg} · audit event sent to Splunk`, "good");
+  say("k8s", `rolling back to ${prev.version} · error rate recovering`, "good");
+  $("manualUndo").hidden = true; renderPills();
+}
+
+$("manualUndo").addEventListener("click", () => {
+  const prev = sim.history.find((h) => h.rev === Number($("manualUndo").dataset.rev));
+  say("you", "kubectl rollout undo deployment/paysentinel");
+  rollTo(prev, "manual rollback");
+});
+
+function step() {
+  sim.tick++;
+  const l = live();
+  const target = l.fault * 100;
+  const prevErr = sim.err.at(-1) ?? 0.4;
+  const e = Math.max(0, prevErr + (target + 0.4 - prevErr) * 0.35 + (Math.random() - 0.5) * 0.4);
+  const lat = 120 + e * 40 + Math.random() * 30;
+  sim.err.push(e); sim.lat.push(lat);
+  if (sim.err.length > POINTS) { sim.err.shift(); sim.lat.shift(); }
+
+  const toPts = (arr, max) => arr.map((v, i) => `${(i / (POINTS - 1)) * 500},${200 - Math.min(v / max, 1) * 200}`).join(" ");
+  $("errLine").setAttribute("points", toPts(sim.err, 15));
+  $("latLine").setAttribute("points", toPts(sim.lat, 1500));
+  if (sim.tick % 10 === 0) $("chartSummary").textContent = `Error rate ${e.toFixed(1)} percent, p95 ${Math.round(lat)} milliseconds.`;
+
+  sim.badTicks = e > 5 ? sim.badTicks + 1 : 0;
+  if (sim.badTicks >= WINDOW_TICKS && !sim.alerted) { sim.alerted = true; remediate(); }
+  renderPills();
+}
+
+$("shipGood").addEventListener("click", () => ship("good"));
+$("shipBad").addEventListener("click", () => ship("bad"));
+$("shipCrash").addEventListener("click", () => ship("crash"));
+say("k8s", `cluster steady · ${live().version} live on revision 1`);
+renderPills();
+setInterval(step, TICK_MS);
+
+// Link to the repo this page is served from, when it's on <user>.github.io/<repo>.
+if (location.hostname.endsWith("github.io")) {
+  const user = location.hostname.split(".")[0], repo = location.pathname.split("/")[1];
+  $("repoLink").href = `https://github.com/${user}/${repo || ""}`;
+}
+</script>
+</body>
+</html>

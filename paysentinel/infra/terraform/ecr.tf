@@ -1,12 +1,13 @@
 resource "aws_ecr_repository" "paysentinel" {
   name                 = "paysentinel"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
     scan_on_push = true
   }
 
-  lifecycle_policy {
+  encryption_configuration {
+    encryption_type = "KMS"
   }
 }
 

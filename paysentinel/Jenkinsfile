@@ -1,3 +1,7 @@
+// PaySentinel pipeline.
+// Every branch goes through the security gates. Only main and release/* get pushed and deployed.
+// Self-healing layer 1 lives in "Deploy to EKS": a rollout that never gets healthy is undone here.
+// Layer 2 (Splunk alert -> remediation/rollback_handler.py) catches releases that go bad after they look healthy.
 pipeline {
     agent any
 
@@ -8,6 +12,7 @@ pipeline {
         SONAR_PROJECT    = "paysentinel"
         KUBECONFIG_CRED  = "kubeconfig-eks"
         DOCKERHUB_CRED   = "dockerhub-credentials"
+        NAMESPACE        = "paysentinel"
     }
 
     options {
@@ -23,13 +28,19 @@ pipeline {
             }
         }
 
+        stage('Secrets Scan') {
+            steps {
+                sh 'gitleaks detect --source . --redact --no-banner'
+            }
+        }
+
         stage('Setup Python') {
             steps {
                 dir('paysentinel') {
                     sh '''
                         python3 -m venv .venv
                         .venv/bin/pip install --quiet --upgrade pip
-                        .venv/bin/pip install --quiet -r app/requirements.txt
+                        .venv/bin/pip install --quiet -r app/requirements-dev.txt -r remediation/requirements.txt bandit pip-audit
                     '''
                 }
             }
@@ -38,13 +49,37 @@ pipeline {
         stage('Unit Tests') {
             steps {
                 dir('paysentinel') {
-                    sh '.venv/bin/python -m pytest app/tests/ --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing -q'
+                    sh '.venv/bin/python -m pytest --junitxml=test-results/junit.xml -q'
                 }
             }
             post {
                 always {
                     junit allowEmptyResults: true, testResults: 'paysentinel/test-results/*.xml'
-                    publishCoverage adapters: [coberturaAdapter('paysentinel/coverage.xml')], sourceFileResolver: sourceFiles('NEVER_STORE')
+                    recordCoverage tools: [[parser: 'COBERTURA', pattern: 'paysentinel/coverage.xml']]
+                }
+            }
+        }
+
+        stage('Security Gates') {
+            parallel {
+                stage('SAST (Bandit)') {
+                    steps {
+                        dir('paysentinel') {
+                            sh '.venv/bin/bandit -q -r app remediation -x app/tests,remediation/tests -ll'
+                        }
+                    }
+                }
+                stage('Dependency Audit') {
+                    steps {
+                        dir('paysentinel') {
+                            sh '.venv/bin/pip-audit -r app/requirements.txt -r remediation/requirements.txt'
+                        }
+                    }
+                }
+                stage('IaC Scan') {
+                    steps {
+                        sh 'trivy config --exit-code 1 --severity HIGH,CRITICAL paysentinel'
+                    }
                 }
             }
         }
@@ -53,14 +88,7 @@ pipeline {
             steps {
                 dir('paysentinel') {
                     withSonarQubeEnv('SonarQube') {
-                        sh '''
-                            sonar-scanner \
-                              -Dsonar.projectKey=${SONAR_PROJECT} \
-                              -Dsonar.sources=app \
-                              -Dsonar.tests=app/tests \
-                              -Dsonar.python.coverage.reportPaths=coverage.xml \
-                              -Dsonar.python.version=3.12
-                        '''
+                        sh 'sonar-scanner -Dsonar.projectKey=${SONAR_PROJECT}'
                     }
                 }
             }
@@ -77,20 +105,14 @@ pipeline {
         stage('Docker Build') {
             steps {
                 dir('paysentinel') {
-                    sh "docker build -t ${IMAGE_FULL} -t ${DOCKERHUB_REPO}:latest ."
+                    sh "docker build --build-arg APP_VERSION=${IMAGE_TAG} -t ${IMAGE_FULL} -t ${DOCKERHUB_REPO}:latest ."
                 }
             }
         }
 
         stage('Trivy Image Scan') {
             steps {
-                sh '''
-                    trivy image \
-                      --exit-code 1 \
-                      --severity HIGH,CRITICAL \
-                      --no-progress \
-                      --format table \
-                      ''' + "${IMAGE_FULL}"
+                sh "trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress ${IMAGE_FULL}"
             }
         }
 
@@ -116,11 +138,17 @@ pipeline {
             steps {
                 withCredentials([file(credentialsId: "${KUBECONFIG_CRED}", variable: 'KUBECONFIG')]) {
                     sh '''
-                        sed -i "s|IMAGE_PLACEHOLDER|${IMAGE_FULL}|g" paysentinel/k8s/deployment.yaml
-                        kubectl apply -f paysentinel/k8s/deployment.yaml
-                        kubectl apply -f paysentinel/k8s/service.yaml
-                        kubectl apply -f paysentinel/k8s/hpa.yaml
-                        kubectl rollout status deployment/paysentinel --timeout=120s
+                        cd paysentinel/k8s
+                        sed -i -e "s|IMAGE_PLACEHOLDER|${IMAGE_FULL}|" -e "s|VERSION_PLACEHOLDER|${IMAGE_TAG}|" deployment.yaml
+                        kubectl apply -f namespace.yaml
+                        kubectl apply -f deployment.yaml -f service.yaml -f hpa.yaml -f pdb.yaml
+
+                        if ! kubectl -n ${NAMESPACE} rollout status deployment/paysentinel --timeout=180s; then
+                            echo "Release ${IMAGE_TAG} never became healthy - rolling back"
+                            kubectl -n ${NAMESPACE} rollout undo deployment/paysentinel
+                            kubectl -n ${NAMESPACE} rollout status deployment/paysentinel --timeout=180s
+                            exit 1
+                        fi
                     '''
                 }
             }

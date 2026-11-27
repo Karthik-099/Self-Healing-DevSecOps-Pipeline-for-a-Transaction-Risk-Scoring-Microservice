@@ -1,0 +1,99 @@
+# The self-healing half. Create its token once:
+#   kubectl -n paysentinel create secret generic rollback-webhook --from-literal=token=$(openssl rand -hex 24)
+# Leave DRY_RUN=true until you have watched it make the right call a few times.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rollback-handler
+  namespace: paysentinel
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rollback-handler
+  namespace: paysentinel
+rules:
+  # Exactly what a rollout undo needs, scoped to one deployment where Kubernetes allows it.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["paysentinel"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rollback-handler
+  namespace: paysentinel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rollback-handler
+subjects:
+  - kind: ServiceAccount
+    name: rollback-handler
+    namespace: paysentinel
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rollback-handler
+  namespace: paysentinel
+  labels:
+    app: rollback-handler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rollback-handler
+  template:
+    metadata:
+      labels:
+        app: rollback-handler
+    spec:
+      serviceAccountName: rollback-handler
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rollback-handler
+          image: REMEDIATION_IMAGE_PLACEHOLDER
+          ports:
+            - containerPort: 8081
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - {name: DRY_RUN, value: "true"}
+            - {name: DEPLOYMENT_NAME, value: paysentinel}
+            - {name: NAMESPACE, value: paysentinel}
+            - {name: RECENT_DEPLOY_WINDOW_MINUTES, value: "30"}
+            - {name: COOLDOWN_MINUTES, value: "15"}
+            - name: WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef: {name: rollback-webhook, key: token}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8081}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rollback-handler
+  namespace: paysentinel
+spec:
+  # Internal only. If Splunk Cloud has to reach it, put an Ingress with TLS + IP allow-list in front.
+  type: ClusterIP
+  selector:
+    app: rollback-handler
+  ports:
+    - port: 80
+      targetPort: 8081

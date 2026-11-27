@@ -6,7 +6,7 @@ This folder contains a local simulation harness to generate realistic PaySentine
 
 - Generates dummy transactions and calls the PaySentinel `/score` API.
 - Writes the resulting JSON logs to a local directory using the same JSON logging schema.
-- Runs a local evaluator that mirrors the logic of `paysentinel/splunk_queries.spl` (error rate, p95 latency approximation, flagged transaction rate, risk distribution, and the error-rate alert condition).
+- Runs a local evaluator that mirrors the logic of `paysentinel/splunk/searches.spl` (error rate, p95 latency approximation, flagged transaction rate, risk distribution, and the error-rate alert condition).
 - Optionally prepares a webhook payload you can feed into `paysentinel/remediation/rollback_handler.py`.
 
 This keeps the flow end-to-end without requiring any external Splunk instance.
@@ -53,6 +53,6 @@ cat splunk_simulator_output/alert_webhook_payload.json
 ## Mapping to existing repo files
 
 - Generated JSON logs match the shape emitted by `paysentinel/app/logging_config.py` and `paysentinel/app/main.py`.
-- Query logic is aligned to `paysentinel/splunk_queries.spl`.
+- Query logic is aligned to `paysentinel/splunk/searches.spl`.
 - Webhook payload structure is aligned to `paysentinel/remediation/rollback_handler.py` expectations (uses `result.savedsearch_name`).
 

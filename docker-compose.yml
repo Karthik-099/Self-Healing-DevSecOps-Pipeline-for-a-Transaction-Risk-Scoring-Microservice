@@ -7,6 +7,9 @@ services:
       - "8000:8000"
     environment:
       - LOG_LEVEL=INFO
+      - APP_VERSION=local
+      # Set to e.g. 0.2 to simulate a bad release and watch the alert fire.
+      - FAULT_INJECTION_RATE=${FAULT_INJECTION_RATE:-0}
     depends_on:
       - splunk
     networks:
@@ -43,6 +46,7 @@ services:
       - "5601:8000"
     environment:
       - SPLUNK_START_ARGS=--accept-license
+      # Local-only throwaway credentials. Never reuse these anywhere real.
       - SPLUNK_PASSWORD=PaySentinel123!
       - SPLUNK_HEC_TOKEN=paysentinel-hec-token-replace-me
     volumes:

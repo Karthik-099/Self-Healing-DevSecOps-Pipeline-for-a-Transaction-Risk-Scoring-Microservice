@@ -1,2 +1,1 @@
-kubernetes>=29.0.0
-boto3>=1.34.0
+kubernetes==37.0.3

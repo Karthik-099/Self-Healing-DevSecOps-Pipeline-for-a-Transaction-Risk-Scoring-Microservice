@@ -1,0 +1,54 @@
+# The same gates Jenkins runs, on every push and PR, so the repo shows its own health.
+# Jenkins stays the deploy path (it holds the EKS credentials); this workflow never deploys.
+name: security-gates
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: paysentinel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r app/requirements-dev.txt -r remediation/requirements.txt bandit pip-audit
+      - name: Unit tests
+        run: python -m pytest -q
+      - name: SAST (bandit)
+        run: bandit -q -r app remediation -x app/tests,remediation/tests -ll
+      - name: Dependency audit
+        run: pip-audit -r app/requirements.txt -r remediation/requirements.txt
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  iac-and-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install trivy
+        run: |
+          curl -sSL https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz \
+            | sudo tar -xz -C /usr/local/bin trivy
+      - name: IaC scan (Terraform + Kubernetes)
+        run: trivy config --exit-code 1 --severity HIGH,CRITICAL paysentinel
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=${GITHUB_SHA::7} -t paysentinel:ci paysentinel
+      - name: Image scan
+        run: trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress paysentinel:ci

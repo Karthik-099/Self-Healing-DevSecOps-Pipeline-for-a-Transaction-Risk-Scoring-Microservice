@@ -223,3 +223,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# local replay output
+splunk_simulator_output/
+savedsearches.local.conf

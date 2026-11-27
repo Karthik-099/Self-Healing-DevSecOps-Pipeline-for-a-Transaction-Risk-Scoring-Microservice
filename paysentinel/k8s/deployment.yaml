@@ -7,6 +7,10 @@ metadata:
     app: paysentinel
 spec:
   replicas: 2
+  # Rollback needs history; keep enough old ReplicaSets around to step back to.
+  revisionHistoryLimit: 5
+  # A rollout that cannot get healthy in 2 minutes is marked failed, which Jenkins turns into an undo.
+  progressDeadlineSeconds: 120
   selector:
     matchLabels:
       app: paysentinel
@@ -25,14 +29,23 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: paysentinel-sa
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: paysentinel
           image: IMAGE_PLACEHOLDER
           ports:
             - containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 100m
@@ -55,3 +68,9 @@ spec:
           env:
             - name: LOG_LEVEL
               value: "INFO"
+            - name: APP_VERSION
+              value: VERSION_PLACEHOLDER
+            - name: ALLOWED_ORIGINS
+              value: "*"
+            - name: FAULT_INJECTION_RATE
+              value: "0"

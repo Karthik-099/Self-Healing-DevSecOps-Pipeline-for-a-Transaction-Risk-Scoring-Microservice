@@ -1,17 +1,16 @@
-data "aws_iam_openid_connect_provider" "eks" {
-  url = module.eks.cluster_oidc_issuer_url
-}
-
+# IRSA role for the app's service account. The current app makes no AWS calls; this is here so
+# adding one (Secrets Manager, DynamoDB for velocity state) is an IAM change, not a re-architecture.
+# Uses the module's outputs rather than a data lookup, which would fail on the very first apply.
 data "aws_iam_policy_document" "paysentinel_assume" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [data.aws_iam_openid_connect_provider.eks.arn]
+      identifiers = [module.eks.oidc_provider_arn]
     }
     condition {
       test     = "StringEquals"
-      variable = "${replace(data.aws_iam_openid_connect_provider.eks.url, "https://", "")}:sub"
+      variable = "${module.eks.oidc_provider}:sub"
       values   = ["system:serviceaccount:paysentinel:paysentinel-sa"]
     }
   }

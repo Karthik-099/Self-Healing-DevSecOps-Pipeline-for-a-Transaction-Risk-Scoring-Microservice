@@ -1,0 +1,116 @@
+# Ships pod logs to Splunk HEC. Create the token secret first:
+#   kubectl -n logging create secret generic splunk-hec \
+#     --from-literal=host=<your-hec-host> --from-literal=token=<your-hec-token>
+# Lives in its own namespace: reading node logs needs hostPath, which the
+# `restricted` policy on the paysentinel namespace (rightly) forbids.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: logging
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Log_Level     info
+        Parsers_File  parsers.conf
+
+    [INPUT]
+        Name              tail
+        Path              /var/log/containers/*_paysentinel_*.log
+        multiline.parser  cri, docker
+        Tag               paysentinel.*
+        Refresh_Interval  5
+        Mem_Buf_Limit     5MB
+
+    # The app already logs JSON; lift its fields to the top so SPL can use them directly.
+    [FILTER]
+        Name         parser
+        Match        paysentinel.*
+        Key_Name     log
+        Parser       app_json
+        Reserve_Data On
+
+    [FILTER]
+        Name   record_modifier
+        Match  paysentinel.*
+        Record cluster paysentinel-eks
+        Record environment production
+
+    [OUTPUT]
+        Name             splunk
+        Match            paysentinel.*
+        Host             ${SPLUNK_HEC_HOST}
+        Port             8088
+        Splunk_Token     ${SPLUNK_HEC_TOKEN}
+        Event_Index      paysentinel
+        Event_Sourcetype _json
+        TLS              On
+        TLS.Verify       On
+
+  parsers.conf: |
+    [PARSER]
+        Name   app_json
+        Format json
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: logging
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+  labels:
+    app: fluent-bit
+spec:
+  selector:
+    matchLabels:
+      app: fluent-bit
+  template:
+    metadata:
+      labels:
+        app: fluent-bit
+    spec:
+      serviceAccountName: fluent-bit
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fluent-bit
+          image: cr.fluentbit.io/fluent/fluent-bit:3.1
+          # Runs as root only because node log files are root-owned; everything else is locked down.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: SPLUNK_HEC_HOST
+              valueFrom:
+                secretKeyRef: {name: splunk-hec, key: host}
+            - name: SPLUNK_HEC_TOKEN
+              valueFrom:
+                secretKeyRef: {name: splunk-hec, key: token}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /fluent-bit/etc/}
+            - {name: varlog, mountPath: /var/log, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: fluent-bit-config}
+        - name: varlog
+          hostPath: {path: /var/log}

@@ -44,7 +44,11 @@ module "eks" {
   vpc_id          = module.vpc.vpc_id
   subnet_ids      = module.vpc.private_subnets
 
-  cluster_endpoint_public_access = true
+  # Public so a Jenkins outside AWS can deploy, but only from the CIDRs you list.
+  cluster_endpoint_public_access       = true
+  cluster_endpoint_public_access_cidrs = var.admin_cidrs
+  # Lets the identity running terraform use kubectl right after apply.
+  enable_cluster_creator_admin_permissions = true
 
   eks_managed_node_groups = {
     default = {

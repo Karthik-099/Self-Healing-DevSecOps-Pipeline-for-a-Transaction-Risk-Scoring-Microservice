@@ -173,9 +173,13 @@ def compute_search_results(results: list[dict[str, Any]], window_minutes: int = 
     }
 
 
-def build_webhook_payload(alert_info: dict[str, Any]):
-    # Matches rollback_handler.py: event["result"]["savedsearch_name"]
-    return {"result": {"savedsearch_name": alert_info.get("savedsearch_name", "paysentinel_error_rate_high")}, "alert": alert_info}
+def build_webhook_payload(alert_info: dict[str, Any], version: str | None):
+    # Same shape Splunk's webhook alert action POSTs: search_name + the first result row.
+    return {
+        "search_name": "paysentinel_release_unhealthy",
+        "result": {"version": version, "errors": str(alert_info["error_count"])},
+        "alert": alert_info,
+    }
 
 
 def main():
@@ -248,6 +252,7 @@ def main():
                     "sourcetype": "_json",
                     "event_type": "transaction_scored",
                     "reasons": data.get("reasons", []),
+                    "version": data.get("version"),
                 }
             )
 
@@ -260,7 +265,8 @@ def main():
     search_out = out_dir / "search_results.json"
     search_out.write_text(json.dumps(search, indent=2), encoding="utf-8")
 
-    webhook_payload = build_webhook_payload(search["alert"])
+    live_version = next((r["version"] for r in reversed(results) if r.get("version")), None)
+    webhook_payload = build_webhook_payload(search["alert"], live_version)
     payload_out = out_dir / "alert_webhook_payload.json"
     payload_out.write_text(json.dumps(webhook_payload, indent=2), encoding="utf-8")
 

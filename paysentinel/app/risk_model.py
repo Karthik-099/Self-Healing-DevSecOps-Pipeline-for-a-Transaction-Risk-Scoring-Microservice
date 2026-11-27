@@ -16,9 +16,19 @@ MERCHANT_AMOUNT_THRESHOLDS = {
     "other": 2000,
 }
 
-_velocity_store: dict[str, deque] = defaultdict(lambda: deque())
+# shortcut: velocity is tracked per pod, so with N replicas a burst can hide across pods.
+# Move this to Redis (INCR + EXPIRE per account) once you run more than one replica for real.
+_velocity_store: dict[str, deque] = defaultdict(deque)
 VELOCITY_WINDOW_SECONDS = 300
 VELOCITY_MAX_ALLOWED = 5
+_SWEEP_EVERY = 1000
+_calls_since_sweep = 0
+
+
+def _sweep_stale_accounts(now: float) -> None:
+    # Without this, every account ever seen stays in memory until the pod restarts.
+    for acct in [a for a, w in _velocity_store.items() if not w or now - w[-1] > VELOCITY_WINDOW_SECONDS]:
+        del _velocity_store[acct]
 
 
 @dataclass
@@ -29,7 +39,12 @@ class ScoreResult:
 
 
 def _velocity_check(transaction_id: str, account_id: str) -> tuple[int, list[str]]:
+    global _calls_since_sweep
     now = time()
+    _calls_since_sweep += 1
+    if _calls_since_sweep >= _SWEEP_EVERY:
+        _calls_since_sweep = 0
+        _sweep_stale_accounts(now)
     window = _velocity_store[account_id]
     while window and now - window[0] > VELOCITY_WINDOW_SECONDS:
         window.popleft()

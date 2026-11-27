@@ -1,8 +1,17 @@
+# Jenkins controller with every tool the Jenkinsfile calls. Versions are pinned so a scanner
+# update can't silently change what passes the gates.
 FROM jenkins/jenkins:lts-jdk17
 USER root
-RUN apt-get update && apt-get install -y docker.io curl unzip \
+ARG TRIVY_VERSION=0.76.2
+ARG GITLEAKS_VERSION=8.30.1
+RUN apt-get update && apt-get install -y --no-install-recommends docker.io curl unzip python3-venv \
  && curl -sSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip \
- && unzip awscliv2.zip && ./aws/install \
- && curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
- && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+ && unzip -q awscliv2.zip && ./aws/install && rm -rf aws awscliv2.zip \
+ && curl -sSLO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+ && install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl && rm kubectl \
+ && curl -sSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+    | tar -xz -C /usr/local/bin trivy \
+ && curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+    | tar -xz -C /usr/local/bin gitleaks \
+ && rm -rf /var/lib/apt/lists/*
 USER jenkins

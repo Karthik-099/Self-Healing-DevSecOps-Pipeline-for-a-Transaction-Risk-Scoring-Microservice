@@ -75,3 +75,10 @@ def test_score_capped_at_100():
 def test_relatively_new_account():
     result = score_transaction("tx010", 50.0, "grocery", "US", 60)
     assert any("relatively new" in r for r in result.reasons)
+
+
+def test_stale_accounts_are_swept():
+    import risk_model
+    risk_model._velocity_store["old_acct"].append(0.0)
+    risk_model._sweep_stale_accounts(now=10_000.0)
+    assert "old_acct" not in risk_model._velocity_store
